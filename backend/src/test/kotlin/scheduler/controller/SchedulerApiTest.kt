@@ -1,4 +1,4 @@
-package scheduler
+package scheduler.controller
 
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.JWSHeader
@@ -7,12 +7,13 @@ import com.nimbusds.jose.Payload
 import com.nimbusds.jose.crypto.MACSigner
 import io.kotest.matchers.shouldBe
 import java.time.Instant
+import scheduler.E2ETest
 
 class SchedulerApiTest : E2ETest() {
     init {
         given("an existing TypeORM database and a bcryptjs password") {
             `when`("the user presents a legacy token or signs in") {
-                then("legacy rows survive Flyway baselining and the complete API responses keep their shape") {
+                then("legacy rows and tokens remain valid and login returns the response envelope") {
                     // arrange
                     val email = "legacy@example.com"
                     val hash = "\$2b\$10\$fJbn9yG6XVE.NN/vTJOTD.HHGkvV5ficBF.u5Mu6tL.xi.ybhqlMm"
@@ -27,19 +28,20 @@ class SchedulerApiTest : E2ETest() {
                     )).also { it.sign(MACSigner(TEST_SECRET.toByteArray().copyOf(32))) }.serialize()
 
                     // act
-                    val me = call("GET", "/auth/me", 200, legacy)
+                    val legacyTasks = call("GET", "/tasks?date=2026-11-03", 200, legacy)
                     val login = call("POST", "/auth/login", 200, body =
                         """{"email":"$email","password":"legacy-password"}""")
-                    val tasks = call("GET", "/tasks?date=2026-11-03", 200, login["accessToken"].asString())
+                    val accessToken = login["data"]["accessToken"].asString()
+                    val tasks = call("GET", "/tasks?date=2026-11-03", 200, accessToken)
 
                     // assert
                     jdbc.queryForObject("select type from flyway_schema_history where version='1'", String::class.java) shouldBe "BASELINE"
-                    me shouldBe parsed("""{"id":101,"email":"$email","name":"Legacy",
-                        "createdAt":"2026-11-02T10:20:30.123Z","updatedAt":"2026-11-03T10:20:30.456Z","deletedAt":null}""")
-                    login["user"] shouldBe parsed("""{"id":101,"email":"$email","name":"Legacy"}""")
-                    val claims = JWSObject.parse(login["accessToken"].asString()).payload.toJSONObject()
+                    legacyTasks shouldBe tasks
+                    login shouldBe parsed("""{"code":200,"message":"SUCCESS","timestamp":"${login["timestamp"].asString()}",
+                        "data":{"accessToken":"$accessToken","user":{"id":101,"email":"$email","username":"Legacy"}}}""")
+                    val claims = JWSObject.parse(accessToken).payload.toJSONObject()
                     claims["sub"].toString() shouldBe "101"
-                    ((claims["exp"] as Number).toLong() - (claims["iat"] as Number).toLong()) shouldBe 604800L
+                    ((claims["exp"] as Number).toLong() - (claims["iat"] as Number).toLong()) shouldBe 900L
                     tasks shouldBe parsed("""[{"id":102,"userId":101,"title":"Legacy task","category":"Schedule",
                         "date":"2026-11-03","completed":false,"memo":null,"subItemId":null,"parentTaskId":null,
                         "position":0,"isChore":true,"highPriority":false,"top3Order":null,"recurringId":null,
@@ -51,22 +53,40 @@ class SchedulerApiTest : E2ETest() {
 
         given("authentication failures and password changes") {
             `when`("requests present missing, invalid, or outdated credentials") {
-                then("errors retain their status and legacy message and only the new password works") {
-                    val user = account("owner@example.com")
-                    call("GET", "/auth/me", 401) shouldBe parsed(
-                        """{"statusCode":401,"message":"로그인이 필요합니다.","error":"Unauthorized"}""")
-                    call("GET", "/auth/me", 401, "invalid")["message"].asString() shouldBe "토큰이 유효하지 않습니다."
-                    call("POST", "/auth/register", 409, body =
+                then("errors use the response envelope and only the new password works") {
+                    // arrange
+                    val user = createUser("owner@example.com")
+
+                    // act
+                    val missingToken = call("GET", "/tasks?date=2026-11-03", 401)
+                    val invalidToken = call("GET", "/tasks?date=2026-11-03", 401, "invalid")
+                    val duplicateEmail = call("POST", "/auth/register", 409, body =
                         """{"email":"owner@example.com","name":"Duplicate","password":"some-long-password"}"""
-                    )["message"].asString() shouldBe "이미 가입된 이메일입니다."
-                    call("POST", "/auth/change-password", 401, user.token, """{"currentPassword":"wrong","newPassword":"new-long-password"}"""
-                    )["message"].asString() shouldBe "현재 비밀번호가 올바르지 않습니다."
-                    call("POST", "/auth/change-password", 200, user.token,
-                        """{"currentPassword":"strong-fixture-password","newPassword":"new-long-password"}""") shouldBe parsed("""{"ok":true}""")
-                    call("POST", "/auth/login", 401, body =
+                    )
+                    val wrongPassword = call("POST", "/auth/change-password", 401, user.token,
+                        """{"currentPassword":"wrong","newPassword":"new-long-password"}""")
+                    val changed = call("POST", "/auth/change-password", 200, user.token,
+                        """{"currentPassword":"strong-fixture-password","newPassword":"new-long-password"}""")
+                    val oldLogin = call("POST", "/auth/login", 401, body =
                         """{"email":"owner@example.com","password":"strong-fixture-password"}""")
-                    call("POST", "/auth/login", 200, body =
+                    val newLogin = call("POST", "/auth/login", 200, body =
                         """{"email":"owner@example.com","password":"new-long-password"}""")
+
+                    // assert
+                    missingToken shouldBe parsed("""{"code":401,"message":"로그인이 필요합니다.",
+                        "timestamp":"${missingToken["timestamp"].asString()}","data":null}""")
+                    invalidToken shouldBe parsed("""{"code":401,"message":"토큰이 유효하지 않습니다.",
+                        "timestamp":"${invalidToken["timestamp"].asString()}","data":null}""")
+                    duplicateEmail shouldBe parsed("""{"code":409,"message":"이미 가입된 이메일입니다.",
+                        "timestamp":"${duplicateEmail["timestamp"].asString()}","data":null}""")
+                    wrongPassword shouldBe parsed("""{"code":401,"message":"현재 비밀번호가 올바르지 않습니다.",
+                        "timestamp":"${wrongPassword["timestamp"].asString()}","data":null}""")
+                    changed shouldBe parsed("""{"code":200,"message":"SUCCESS",
+                        "timestamp":"${changed["timestamp"].asString()}","data":{"ok":true}}""")
+                    oldLogin shouldBe parsed("""{"code":401,"message":"이메일 또는 비밀번호가 틀렸습니다.",
+                        "timestamp":"${oldLogin["timestamp"].asString()}","data":null}""")
+                    newLogin["data"]["user"] shouldBe parsed(
+                        """{"id":${user.id},"email":"owner@example.com","username":"Test user"}""")
                 }
             }
         }
@@ -74,8 +94,8 @@ class SchedulerApiTest : E2ETest() {
         given("two users and a task with nullable and non-nullable fields") {
             `when`("one user attempts foreign reads, writes and links, and the owner patches the task") {
                 then("the API scopes access and only clears explicitly nullable fields") {
-                    val owner = account("owner@example.com")
-                    val other = account("other@example.com")
+                    val owner = createUser("owner@example.com")
+                    val other = createUser("other@example.com")
                     val memo = memo(owner.token, "Private item")
                     val created = call("POST", "/tasks", 201, owner.token,
                         """{"title":"Private task","date":"2026-11-04","category":"Schedule","startTime":"09:30"}""")
@@ -108,7 +128,7 @@ class SchedulerApiTest : E2ETest() {
         given("daily, weekly and period definitions created after the query start") {
             `when`("a range is loaded twice and a generated task is then deleted") {
                 then("date bounds and weekdays apply and the deleted occurrence stays deleted") {
-                    val owner = account("calendar@example.com")
+                    val owner = createUser("calendar@example.com")
                     val token = owner.token
                     val daily = call("POST", "/recurring", 201, token, """{"title":"Daily"}""")["id"].intValue()
                     val week = call("POST", "/week-items", 201, token,
@@ -142,7 +162,7 @@ class SchedulerApiTest : E2ETest() {
         given("a memo hierarchy, a task and a folder topic") {
             `when`("the task is completed and the folder is renamed, hidden and copied") {
                 then("completion propagates, names synchronize and the destination has independent parent IDs") {
-                    val user = account("memo@example.com")
+                    val user = createUser("memo@example.com")
                     val token = user.token
                     val parent = memo(token, "Parent")
                     val child = memo(token, "Child", parent)
@@ -185,7 +205,7 @@ class SchedulerApiTest : E2ETest() {
         given("a user's monthly memos and activity logs") {
             `when`("the user saves multiple notes and lists distinct activity labels and units") {
                 then("ordering, soft deletion and JSON results remain compatible") {
-                    val token = account("log@example.com").token
+                    val token = createUser("log@example.com").token
                     val item = memo(token, "Practice")
                     val note = """{"date":"2026-11-05","category":"Study","content":"entry"}"""
                     val noteId = call("PUT", "/month-memos", 200, token, note)["id"].intValue()

@@ -1,6 +1,15 @@
 server:
   port: ${PORT:5004}
 spring:
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      connect-timeout: 2s
+      timeout: 2s
+      repositories:
+        enabled: false
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:scheduler}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
     username: ${DB_USER:root}
@@ -15,3 +24,8 @@ spring:
         physical-strategy: org.hibernate.boot.model.naming.PhysicalNamingStrategyStandardImpl
 scheduler:
   jwt-secret: ${JWT_SECRET:dev-secret}
+  auth:
+    access-token-ttl: ${ACCESS_TOKEN_TTL:15m}
+    refresh-token-ttl: ${REFRESH_TOKEN_TTL:14d}
+    cookie-secure: ${REFRESH_COOKIE_SECURE:false}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5003,http://127.0.0.1:5003}

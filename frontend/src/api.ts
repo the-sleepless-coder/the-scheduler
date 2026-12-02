@@ -2,12 +2,28 @@
 // → localhost로 열면 localhost:5004, LAN IP로 열면 그 IP:5004 (다른 기기 접속 대응)
 const API_BASE =
   (import.meta.env.VITE_API_URL as string | undefined) ??
-  `http://${window.location.hostname}:5004`;
+  `${window.location.protocol}//${window.location.hostname}:5004`;
 
 export interface UserInfo {
   id: number;
   email: string;
   name: string;
+}
+
+interface ApiResponse<T> {
+  code: number;
+  message: string;
+  timestamp: string;
+  data: T;
+}
+
+interface AuthResponse {
+  accessToken: string;
+  user: {
+    id: number;
+    email: string;
+    username: string;
+  };
 }
 
 export interface RecurringItem {
@@ -96,56 +112,123 @@ export function getToken() {
   return localStorage.getItem('accessToken');
 }
 
+let sessionVersion = 0;
+let refreshFlight: { version: number; promise: Promise<string> } | null = null;
+
 export function setSession(token: string, user: UserInfo) {
+  sessionVersion += 1;
   localStorage.setItem('accessToken', token);
   localStorage.setItem('user', JSON.stringify(user));
+  window.dispatchEvent(new Event('auth-session-changed'));
 }
 
 export function clearSession() {
+  sessionVersion += 1;
   localStorage.removeItem('accessToken');
   localStorage.removeItem('user');
+  window.dispatchEvent(new Event('auth-session-changed'));
 }
+
+window.addEventListener('storage', (event) => {
+  if (event.key === 'user' || (event.key === 'accessToken' && event.newValue === null)) {
+    sessionVersion += 1;
+    window.dispatchEvent(new Event('auth-session-changed'));
+  }
+});
 
 export function getUser(): UserInfo | null {
   const raw = localStorage.getItem('user');
   return raw ? (JSON.parse(raw) as UserInfo) : null;
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+async function responseError(response: Response): Promise<Error> {
+  const body = await response.json().catch(() => null);
+  const message = Array.isArray(body?.message)
+    ? body.message[0]
+    : body?.message ?? `요청 실패 (${response.status})`;
+  return new Error(message);
+}
 
-  const res = await fetch(`${API_BASE}/api${path}`, { ...options, headers });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    const message = Array.isArray(body?.message)
-      ? body.message[0]
-      : body?.message ?? `요청 실패 (${res.status})`;
-    throw new Error(message);
+function refreshAccessToken(version: number): Promise<string> {
+  if (refreshFlight?.version === version) return refreshFlight.promise;
+
+  const promise = (async () => {
+    const response = await fetch(`${API_BASE}/api/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    if (!response.ok) {
+      if (response.status === 401 && version === sessionVersion) clearSession();
+      throw await responseError(response);
+    }
+    const { data } = (await response.json()) as ApiResponse<{ accessToken: string }>;
+    if (version !== sessionVersion) throw new Error('인증 정보가 변경되었습니다.');
+    localStorage.setItem('accessToken', data.accessToken);
+    return data.accessToken;
+  })().finally(() => {
+    if (refreshFlight?.promise === promise) refreshFlight = null;
+  });
+  refreshFlight = { version, promise };
+  return promise;
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const version = sessionVersion;
+  const token = getToken();
+  const send = (accessToken: string | null) => {
+    const headers = new Headers(options.headers);
+    headers.set('Content-Type', 'application/json');
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
+    else headers.delete('Authorization');
+    return fetch(`${API_BASE}/api${path}`, { ...options, credentials: 'include', headers });
+  };
+  const isBearerFailure = (response: Response) => response.status === 401 &&
+    response.headers.get('WWW-Authenticate')?.startsWith('Bearer');
+  const isSessionEndpoint = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout'].includes(path);
+
+  let response = await send(token);
+  if (!isSessionEndpoint && isBearerFailure(response)) {
+    if (version !== sessionVersion) throw new Error('인증 정보가 변경되었습니다.');
+    // 다른 요청이 이미 재발급했다면 새 토큰을 사용하고, 아니면 재발급 한 건을 공유한다.
+    const currentToken = getToken();
+    const accessToken = currentToken && currentToken !== token
+      ? currentToken
+      : await refreshAccessToken(version);
+    if (version !== sessionVersion) throw new Error('인증 정보가 변경되었습니다.');
+    response = await send(accessToken);
+    if (isBearerFailure(response) && version === sessionVersion) clearSession();
   }
-  return res.json() as Promise<T>;
+  if (!response.ok) throw await responseError(response);
+  return response.json() as Promise<T>;
 }
 
 export const api = {
+  logout: () => request<ApiResponse<{ ok: boolean }>>('/auth/logout', {
+    method: 'POST',
+  }).then(({ data }) => data),
   register: (email: string, password: string, name: string) =>
-    request<{ accessToken: string; user: UserInfo }>('/auth/register', {
+    request<ApiResponse<AuthResponse>>('/auth/register', {
       method: 'POST',
       body: JSON.stringify({ email, password, name }),
-    }),
+    }).then(({ data }) => ({
+      accessToken: data.accessToken,
+      user: { id: data.user.id, email: data.user.email, name: data.user.username },
+    })),
   login: (email: string, password: string) =>
-    request<{ accessToken: string; user: UserInfo }>('/auth/login', {
+    request<ApiResponse<AuthResponse>>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
-    }),
+    }).then(({ data }) => ({
+      accessToken: data.accessToken,
+      user: { id: data.user.id, email: data.user.email, name: data.user.username },
+    })),
   changePassword: (currentPassword: string, newPassword: string) =>
-    request<{ ok: boolean }>('/auth/change-password', {
+    request<ApiResponse<{ ok: boolean }>>('/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
-    }),
+    }).then(({ data }) => data),
   tasks: (date: string) => request<Task[]>(`/tasks?date=${date}`),
   categories: (month?: string) =>
     request<string[]>(

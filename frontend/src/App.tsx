@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { clearSession, getToken, getUser, UserInfo } from './api';
+import { useEffect, useState } from 'react';
+import { api, clearSession, getToken, getUser, UserInfo } from './api';
 import { today } from './dates';
 import { getDefaultPage } from './settings';
 import DailyPage from './pages/DailyPage';
@@ -21,10 +21,23 @@ export default function App() {
   // Daily에서 "폴더 메모로 이동"을 눌렀을 때만 채워짐 — 소비하면 바로 비움
   const [pendingFolder, setPendingFolder] = useState<string | null>(null);
 
-  const logout = () => {
-    clearSession();
-    setUser(null);
-    setView('main');
+  useEffect(() => {
+    const syncSession = () => {
+      setUser(getToken() ? getUser() : null);
+      if (!getToken()) setView('main');
+    };
+    window.addEventListener('auth-session-changed', syncSession);
+    return () => window.removeEventListener('auth-session-changed', syncSession);
+  }, []);
+
+  const logout = async () => {
+    try {
+      await api.logout();
+      clearSession();
+      setView('main');
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : '로그아웃에 실패했습니다.');
+    }
   };
 
   if (!user) {
