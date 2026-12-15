@@ -10,6 +10,29 @@ export interface UserInfo {
   name: string;
 }
 
+export interface GoogleAuthResult {
+  status: 'LOGIN_READY' | 'SIGNUP_REQUIRED' | 'LINK_REQUIRED' | 'LINK_CONFIRMATION_REQUIRED';
+  email: string;
+  name: string | null;
+}
+
+export interface GoogleConnection {
+  enabled: boolean;
+  connected: boolean;
+  hasPassword: boolean;
+}
+
+export function googleAuthorizationUrl(path = '/oauth2/authorization/google') {
+  return `${API_BASE}${path}`;
+}
+
+function mapAuthResponse(data: AuthResponse) {
+  return {
+    accessToken: data.accessToken,
+    user: { id: data.user.id, email: data.user.email, name: data.user.username },
+  };
+}
+
 interface ApiResponse<T> {
   code: number;
   message: string;
@@ -186,7 +209,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   };
   const isBearerFailure = (response: Response) => response.status === 401 &&
     response.headers.get('WWW-Authenticate')?.startsWith('Bearer');
-  const isSessionEndpoint = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout'].includes(path);
+  const isSessionEndpoint = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout',
+    '/auth/google/result', '/auth/google/login', '/auth/google/signup', '/auth/google/cancel'].includes(path);
 
   let response = await send(token);
   if (!isSessionEndpoint && isBearerFailure(response)) {
@@ -205,6 +229,21 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  googleOptions: () => request<ApiResponse<{ enabled: boolean }>>('/auth/google/options').then(({ data }) => data),
+  googleConnection: () => request<ApiResponse<GoogleConnection>>('/auth/google/connection').then(({ data }) => data),
+  googleResult: () => request<ApiResponse<GoogleAuthResult>>('/auth/google/result', { method: 'POST' }).then(({ data }) => data),
+  googleLogin: () => request<ApiResponse<AuthResponse>>('/auth/google/login', { method: 'POST' })
+    .then(({ data }) => mapAuthResponse(data)),
+  googleSignup: (name: string, agreeGoogleLink: boolean) => request<ApiResponse<AuthResponse>>('/auth/google/signup', {
+    method: 'POST', body: JSON.stringify({ name, agreeGoogleLink }),
+  }).then(({ data }) => mapAuthResponse(data)),
+  googleStartLink: (currentPassword: string) => request<ApiResponse<{ authorizationPath: string }>>('/auth/google/link/start', {
+    method: 'POST', body: JSON.stringify({ currentPassword }),
+  }).then(({ data }) => data),
+  googleLink: (agreeGoogleLink: boolean) => request<ApiResponse<{ ok: boolean }>>('/auth/google/link', {
+    method: 'POST', body: JSON.stringify({ agreeGoogleLink }),
+  }).then(({ data }) => data),
+  googleCancel: () => request<ApiResponse<{ ok: boolean }>>('/auth/google/cancel', { method: 'POST' }).then(({ data }) => data),
   logout: () => request<ApiResponse<{ ok: boolean }>>('/auth/logout', {
     method: 'POST',
   }).then(({ data }) => data),

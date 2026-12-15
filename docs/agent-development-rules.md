@@ -35,6 +35,7 @@ Repository는 `backend/src/main/kotlin/scheduler/repository/`에 두고
 | 엔티티 | 사용해야 하는 Repository |
 | --- | --- |
 | `User` | `UserRepository` |
+| `UserSocialAccount` | `UserSocialAccountRepository` |
 | `Task` | `TaskRepository` |
 | `MemoItem` | `MemoItemRepository` |
 | `MemoItemLog` | `MemoItemLogRepository` |
@@ -68,8 +69,11 @@ Repository는 `backend/src/main/kotlin/scheduler/repository/`에 두고
 `Record` 자체의 테이블은 없으며 공통 필드는 각 하위 엔티티의 테이블에 매핑된다.
 
 [OwnedRecord](../backend/src/main/kotlin/scheduler/model/entity/OwnedRecord.kt)는 여기에
-`userId`와 `User` 연관관계를 더한다. `User`는 `Record`를,
-일정과 메모 등의 사용자 소유 엔티티는 `OwnedRecord`를 상속한다.
+`userId`와 `User` 연관관계를 더한다. 일정과 메모 등의 사용자 소유 엔티티는 `OwnedRecord`를 상속한다.
+`User`와 `UserSocialAccount`는 상속 없이 ID·생성·삭제 시각 등 필요한 필드를 직접 선언한다.
+`UserSocialAccount`는 필수 생성자 인자로 User·SocialProvider·providerUserId를 받으며
+제공자를 GOOGLE로 자동 초기화하지 않는다. `user`는 `@ManyToOne`으로 매핑하고 DB의 userId에는 실제 FK를 둔다.
+소셜 계정 식별자는 대소문자를 구분하며 제공자+식별자와 사용자+제공자에 각각 UNIQUE를 적용한다.
 이 상속 관계는 제거한 `Records` 범용 데이터 접근 객체와 역할이 다르다.
 상위 클래스에 범용 조회·저장 기능을 추가하여 Repository를 대신하게 만들지 않는다.
 
@@ -94,6 +98,14 @@ Repository는 `backend/src/main/kotlin/scheduler/repository/`에 두고
 이 전환 코드의 `./gradlew --no-daemon compileTestKotlin`은 성공했다.
 전환 이후 실제 DB 연동 테스트는 아직 실행하지 않았다.
 
+## 사용자 역할과 상품 등급
+
+- User.role은 UserRole(USER, ADMIN)로 관리 권한을, User.tier는 UserTier(FREE, PRO)로 상품 등급을 표현한다. 상품 등급을 관리자 권한으로 취급하지 않는다.
+- 신규 자체·Google 회원은 서버의 User 기본값 USER·FREE로 생성한다. RegisterRequest와 GoogleSignupRequest에는 role·tier를 추가하거나 가입 요청값을 엔티티에 복사하지 않는다. 기존 규칙에 따라 정의하지 않은 요청 필드는 무시한다.
+- User.role·tier에는 @Enumerated(EnumType.STRING)과 @Column을 사용하여 enum 이름을 저장하며 @JdbcTypeCode는 명시하지 않는다. 실제 컬럼은 V3 마이그레이션에서 VARCHAR(20)으로 생성한다. 스키마 생성·변경은 Hibernate가 아닌 Flyway에서 수행한다.
+- V3__user_role_and_tier.sql은 NOT NULL DEFAULT 'USER'·'FREE' 컬럼을 추가하여 기존 회원도 기본값으로 채운다. 기존 V1·V2를 수정하지 않고 새 마이그레이션을 적용한다.
+- role·tier 필드 저장과 접근 제어의 도입 여부를 구분한다. 현재 CustomUserDetails.authorities는 빈 목록이고 /admin/**는 authenticated 상태다. ADMIN 전용 접근 제어나 유료 등급 제한을 구현했다고 보고하지 않는다.
+
 ## JWT 인증 코드 구성
 
 현재 도입된 인증 구조는 [JWT 인증 구조](backend-authentication.md)를 따른다.
@@ -106,10 +118,20 @@ Repository는 `backend/src/main/kotlin/scheduler/repository/`에 두고
 
 ## URL 접근 규칙
 
-- SecurityConfig의 규칙은 공개 POST 로그인·회원가입·재발급·로그아웃 → /admin/** 및 /api/** 인증 필요 → 나머지 permitAll 순서로 적용한다. 공개된 재발급 API는 Refresh Token으로 별도 인증한다.
+- SecurityConfig의 규칙은 공개 POST 로그인·회원가입·재발급·로그아웃 및 Google 결과·로그인·가입·취소, GET Google options → /admin/** 및 /api/** 인증 필요 → 나머지 permitAll 순서로 적용한다. 공개된 재발급 API는 Refresh Token으로 별도 인증한다.
+- Google 연결 시작·확정과 연결 상태 조회는 JWT 인증이 필요하다. OAuth2SecurityConfig의 앞선 별도 체인은 Google 시작·콜백 두 경로만 처리한다. OAuth HTTP 세션으로 API 인증을 대신하지 않는다.
 - 사용자 일정과 메모 등의 /api/** 경로를 나머지 공개 경로와 혼동하지 않는다. 공개 API를 추가할 때는 /api/** 인증 규칙 앞에 해당 공개 규칙을 명시한다.
 - URL 인증과 데이터 소유권 검사를 함께 유지한다. 사용자별 데이터 조회·변경·삭제에는 인증된 CustomUserDetails.id에 해당하는 userId 조건을 적용한다.
 - /admin/**의 현재 authenticated 규칙은 로그인 여부 검사다. 관리자 역할 검사로 설명하지 않는다.
+
+## Google 인증 구현 규칙
+
+- 현재 구현과 HTTP 계약은 [Google 인증 및 계정 연결](google-authentication.md)을 따른다.
+- Google 시작·콜백은 OAuth2SecurityConfig와 Spring Security 필터로 처리하고 별도 콜백 컨트롤러를 만들지 않는다. 성공·실패 후처리는 handler 패키지에 둔다.
+- OAuth 임시 상태는 GoogleOAuthSession의 로컬 HTTP 세션에만 저장한다. 이 용도로 Redis를 도입하지 않는다. 기존 Refresh Token Redis 저장은 유지한다.
+- 같은 이메일만으로 계정을 연결하지 않는다. 연결 시작은 기존 JWT와 비밀번호 재인증을 요구하고 Google 인증 응답의 state·목적·사용자 ID를 같은 절차에 묶는다. 최종 연결은 같은 사용자 JWT와 명시적 동의를 확인한다.
+- 최종 가입·연결 POST가 서버 세션의 Google 식별 정보를 사용하도록 한다. 요청 본문의 사용자 ID·제공자·sub를 신뢰하지 않는다. 완료·취소 시 임시 절차를 폐기한다.
+- 스키마 변경은 V2 마이그레이션에 기록했다. 실행한 V1을 수정하거나 ddl-auto를 update로 바꿔 우회하지 않는다.
 
 ## 전역 예외 처리
 
@@ -166,7 +188,7 @@ Repository는 `backend/src/main/kotlin/scheduler/repository/`에 두고
 - CustomUserDetailsService는 UserDetailsService를 구현하고 UserRepository로 삭제되지 않은 사용자를 이메일로 조회한다. SecurityConfig에서 Repository를 호출하지 않는다.
 - SecurityConfig는 PasswordEncoder와 AuthenticationManager Bean을 구성하며, DaoAuthenticationProvider에 UserDetailsService와 PasswordEncoder를 연결한다.
 - CustomUserDetails는 UserDetails와 CredentialsContainer를 구현한다. 인증 성공 시 지워지는 비밀번호 해시는 엔티티와 분리된 복사본이어야 하며, 자격 증명 삭제가 DB 비밀번호 변경으로 이어지면 안 된다.
-- AuthService는 인증 결과의 CustomUserDetails.id·email을 JWT 발급 함수에 직접 전달한다. JWT 인증 필터와 컨트롤러도 CustomUserDetails를 principal로 사용하여 타입을 일치시킨다.
+- AuthService는 인증 결과의 CustomUserDetails.id·email·name을 AuthSessionService에 전달한다. AuthSessionService가 JWT와 기존 Redis Refresh Token을 발급하며 Google 로그인·가입도 같은 서비스를 사용한다. JWT 인증 필터와 컨트롤러는 CustomUserDetails를 principal로 사용한다.
 - CustomUserDetailsService는 조회한 User를 CustomUserDetails(user)에 전달한다. CustomUserDetails의 비밀번호 해시는 user.password의 복사본이다.
 - JWT 필터는 검증된 사용자 ID로 UserRepository.findByIdAndDeletedAtIsNull을 호출하고, 실제 User로 CustomUserDetails를 생성한다. 사용자가 없거나 삭제된 경우 invalidToken으로 처리한다. SecurityContext에 넣기 전에 eraseCredentials로 복사한 비밀번호 해시를 지우며 User 엔티티의 비밀번호는 변경하지 않는다.
 - 테스트 사용자 생성 헬퍼는 createUser를, 반환 모델은 TestUser를 사용한다.
@@ -190,7 +212,7 @@ Repository는 `backend/src/main/kotlin/scheduler/repository/`에 두고
 - POST /api/auth/logout은 현재 Refresh Token의 Redis 키와 쿠키를 삭제하고 ApiResponse<LogoutResponseDto>를 반환한다. 누락된 쿠키의 로그아웃도 성공한다. 이미 발급된 Access Token은 자체 만료까지 유효하다.
 - Redis DataAccessException은 RefreshTokenStorageUnavailable로 전달하고 전역 핸들러에서 503 ApiResponse와 오류 로그를 만든다. Redis 장애를 인증 실패 401로 바꾸거나 장애 때문에 브라우저 쿠키를 삭제하지 않는다.
 - AuthProperties의 기본값은 Access 15분, Refresh 14일이다. ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL, REFRESH_COOKIE_SECURE, CORS_ALLOWED_ORIGINS와 REDIS_HOST·REDIS_PORT·REDIS_PASSWORD로 설정한다. 기존 JWT 검증은 원래 토큰의 exp를 따르며 새 기본 TTL을 소급 적용하지 않는다.
-- 쿠키를 설정·사용·삭제하는 공개 POST 네 경로는 CookieAuthenticationFilter가 X-Requested-With: XMLHttpRequest를 검사한다. CORS는 명시한 Origin 목록만 허용하며 와일드카드와 null Origin을 설정하지 않는다. 이 전용 헤더와 CORS 허용 목록이 쿠키 요청의 CSRF 방어를 함께 구성한다. 두 필터는 Security 체인에만 한 번 등록한다.
+- 쿠키를 사용하는 기존 공개 POST와 Google 결과·로그인·가입·취소·연결 시작·확정 POST는 CookieAuthenticationFilter가 X-Requested-With: XMLHttpRequest를 검사한다. 연결 시작·확정 경로를 검사 대상에 추가하더라도 공개 경로로 만들지 않는다. CORS는 명시한 Origin 목록만 허용하며 와일드카드와 null Origin을 설정하지 않는다. 두 필터는 JWT Security 체인에만 한 번 등록한다.
 - Bearer 인증 누락·실패에는 전역 핸들러가 WWW-Authenticate: Bearer 헤더를 반환하고 CORS로 이 헤더를 노출한다. 현재 비밀번호 불일치 등 업무 예외의 401에는 이 헤더를 추가하지 않는다.
 - 프론트 공통 request는 credentials: include와 전용 요청 헤더를 사용한다. Bearer 401에만 재발급하고 동시 요청은 한 재발급 Promise를 공유한 뒤 원래 요청을 한 번 재시도한다. 재발급 401은 로컬 세션을 지우며 저장소·네트워크 오류에는 세션을 유지한다. 세션 버전을 확인해 로그아웃·새 로그인 이후의 오래된 재발급 결과가 토큰을 덮어쓰지 못하게 한다.
 - Access Token과 사용자 정보의 기존 localStorage 저장은 유지하고 Refresh Token 원문은 JavaScript 저장소에 복사하지 않는다. 로그아웃 UI는 서버의 취소 성공 후 로컬 세션을 지운다.
@@ -232,3 +254,25 @@ JWT 요청은 검증된 ID로 활성 사용자를 조회한 뒤 복사한 비밀
 
 같은 날 로그인·회원가입의 기존 토큰 인자를 currentRefreshToken, 생성한 값을 newRefreshToken으로 변경했다.
 이름 변경 후 `./gradlew --no-daemon compileTestKotlin`은 10초에 성공했다. 실제 테스트와 서비스 재시작은 수행하지 않았다.
+
+2026년 12월 2일 Google OAuth2 성공·실패 핸들러, 로컬 HTTP 세션 기반 가입·연결 동의,
+독립 User·UserSocialAccount와 V2 FK 마이그레이션, 프론트 로그인·동의·연결 화면을 추가했다.
+최종 `./gradlew --no-daemon compileTestKotlin`은 9초에 성공했고 프론트 `npm run build`,
+`docker compose config --quiet`, `git diff --check`도 성공했다.
+GoogleAuthControllerE2ETest·GoogleOAuthSessionTest 소스를 추가했으나 실제 테스트는 실행하지 않았다.
+실행 중 DB의 마이그레이션·서비스 재시작·실제 Google 계정 로그인은 수행하지 않았다.
+
+같은 날 User.role(USER·ADMIN)과 User.tier(FREE·PRO), VARCHAR 이름 매핑 및
+기존 회원 기본값을 추가하는 V3 마이그레이션을 도입했다. 자체·Google 가입의 권한·등급 입력 무시와
+기존 ADMIN·PRO 회원 로그인 시 값 유지를 확인하는 검증 소스를 추가했다.
+`./gradlew --no-daemon compileTestKotlin`은 8초에 성공했다. 실제 테스트 실행·DB 적용·서비스 재시작은 수행하지 않았다.
+
+이후 User.role·tier의 @JdbcTypeCode를 제거하고 @Enumerated(EnumType.STRING)과 @Column을 유지했다.
+로컬 Google 설정은 Git에서 제외되는 루트 .env에 보관하고 Docker Compose 환경변수로 주입한다.
+문서·소스·예시 파일에 실제 Google 비밀키를 기록하지 않는다.
+MockMvc 공통 요청 도우미는 쿼리 문자열을 제외한 servletPath를 설정하여 쿠키 요청 필터를 실행한다.
+이 상태에서 AuthControllerE2ETest 18개, GoogleAuthControllerE2ETest 16개,
+GoogleOAuthSessionTest 4개가 모두 통과했고 compileTestKotlin·프론트 빌드도 성공했다.
+로컬 DB 백업 후 컨테이너를 갱신하여 Flyway V2·V3 적용과 기존 회원 수·USER·FREE 기본값을 확인했다.
+실행 중 서버에 대한 Postman 요청 8개·검증 항목 9개도 통과했다.
+실제 Google 계정 로그인·동의와 정상 Authorization Code 교환 완료는 아직 검증하지 않았다.

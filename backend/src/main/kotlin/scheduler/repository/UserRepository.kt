@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param
 import scheduler.model.entity.User
 
 interface UserRepository : JpaRepository<User, Int> {
+    fun existsByEmail(email: String): Boolean
     fun findByEmailAndDeletedAtIsNull(email: String): User?
     fun findByIdAndDeletedAtIsNull(id: Int): User?
 

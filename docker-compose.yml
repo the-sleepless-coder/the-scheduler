@@ -52,6 +52,11 @@ services:
       REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-false}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5003,http://127.0.0.1:5003}
       DB_BASELINE_ON_MIGRATE: ${DB_BASELINE_ON_MIGRATE:-false}
+      GOOGLE_LOGIN_ENABLED: ${GOOGLE_LOGIN_ENABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:5004/login/oauth2/code/google}
+      GOOGLE_FRONTEND_URL: ${GOOGLE_FRONTEND_URL:-http://localhost:5003}
       PORT: 5004
     depends_on:
       mysql:

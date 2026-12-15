@@ -13,6 +13,46 @@ import scheduler.E2ETest
 
 class AuthControllerE2ETest : E2ETest() {
     init {
+        given("회원가입 요청의 관리 권한과 상품 등급") {
+            `when`("사용자가 ADMIN과 PRO를 요청 본문에 넣어 가입하면") {
+                then("요청값을 사용하지 않고 서버 기본값 USER와 FREE를 저장한다") {
+                    // act
+                    val response = callResponse("POST", "/auth/register", body =
+                        """{"email":"role-injection@example.com","password":"strong-fixture-password","name":"Role owner","role":"ADMIN","tier":"PRO"}""")
+                    val body = json.readTree(response.contentAsString)
+                    val access = body["data"]["accessToken"].asString()
+                    val id = body["data"]["user"]["id"].intValue()
+
+                    // assert
+                    response.status shouldBe 201
+                    body shouldBe parsed("""{"code":201,"message":"SUCCESS","timestamp":"${body["timestamp"].asString()}",
+                        "data":{"accessToken":"$access","user":{"id":$id,"email":"role-injection@example.com","username":"Role owner"}}}""")
+                    jdbc.queryForMap("select role, tier from users where id=?", id) shouldBe
+                        mapOf("role" to "USER", "tier" to "FREE")
+                }
+            }
+
+            `when`("서버에서 ADMIN과 PRO로 설정한 기존 회원이 로그인하면") {
+                then("문자열 enum 값을 읽어 로그인하고 기존 역할과 등급을 유지한다") {
+                    // arrange
+                    val user = createUser("admin-pro@example.com")
+                    jdbc.update("update users set role='ADMIN', tier='PRO' where id=?", user.id)
+
+                    // act
+                    val response = login("admin-pro@example.com")
+                    val body = json.readTree(response.contentAsString)
+                    val access = body["data"]["accessToken"].asString()
+
+                    // assert
+                    response.status shouldBe 200
+                    body shouldBe parsed("""{"code":200,"message":"SUCCESS","timestamp":"${body["timestamp"].asString()}",
+                        "data":{"accessToken":"$access","user":{"id":${user.id},"email":"admin-pro@example.com","username":"Test user"}}}""")
+                    jdbc.queryForMap("select role, tier from users where id=?", user.id) shouldBe
+                        mapOf("role" to "ADMIN", "tier" to "PRO")
+                }
+            }
+        }
+
         given("로그인에 성공한 사용자") {
             `when`("로그인 응답을 받으면") {
                 then("원문은 보안 쿠키로만 전달하고 Redis에는 해시 키와 사용자 ID를 TTL과 함께 저장한다") {

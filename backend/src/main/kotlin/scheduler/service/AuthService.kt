@@ -15,7 +15,6 @@ import scheduler.model.ApiResponse
 import scheduler.model.dto.*
 import scheduler.model.entity.User
 import scheduler.repository.UserRepository
-import scheduler.support.JwtTokenProvider
 
 @Service
 @Transactional
@@ -23,8 +22,7 @@ class AuthService(
     private val userRepository: UserRepository,
     private val authenticationManager: AuthenticationManager,
     private val passwordEncoder: PasswordEncoder,
-    private val jwtTokenProvider: JwtTokenProvider,
-    private val refreshTokenService: RefreshTokenService,
+    private val authSessionService: AuthSessionService,
 ) {
     fun register(request: RegisterRequest, currentRefreshToken: String? = null): AuthSession {
         if (userRepository.findByEmailAndDeletedAtIsNull(request.email) != null) throw EmailAlreadyExists()
@@ -38,11 +36,7 @@ class AuthService(
             throw EmailAlreadyExists()
         }
 
-        return AuthSession(
-            accessToken = jwtTokenProvider.issueAccessToken(id = user.id, email = user.email),
-            user = UserInfoDto(id = user.id, email = user.email, username = user.name),
-            refreshToken = refreshTokenService.issue(user.id, currentRefreshToken),
-        )
+        return authSessionService.issue(user.id, user.email, user.name, currentRefreshToken)
     }
 
     @Transactional(readOnly = true)
@@ -58,15 +52,7 @@ class AuthService(
         // principal -> customUserDetails로 다운캐스팅.
         val user = authentication.principal as CustomUserDetails
 
-        return AuthSession(
-            accessToken = jwtTokenProvider.issueAccessToken(id = user.id, email = user.email),
-            user = UserInfoDto(
-                id = user.id,
-                email = user.email,
-                username = user.name,
-            ),
-            refreshToken = refreshTokenService.issue(user.id, currentRefreshToken),
-        )
+        return authSessionService.issue(user.id, user.email, user.name, currentRefreshToken)
     }
 
     fun changePassword(userId: Int, request: ChangePasswordRequest): ApiResponse<ChangePasswordResponseDto> {

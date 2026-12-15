@@ -36,6 +36,8 @@ SecurityConfig는 다음 순서로 접근 규칙을 적용한다. 먼저 일치�
 | --- | --- |
 | POST /api/auth/register, POST /api/auth/login | Bearer 인증 없이 허용, 전용 요청 헤더 필수 |
 | POST /api/auth/refresh, POST /api/auth/logout | Bearer 인증 없이 허용, Refresh 쿠키와 전용 요청 헤더 사용 |
+| GET /api/auth/google/options | 공개, Google 활성 여부 |
+| POST /api/auth/google/result, /api/auth/google/login, /api/auth/google/signup, /api/auth/google/cancel | Bearer 인증 없이 허용, Google 임시 세션 및 전용 요청 헤더 사용 |
 | /admin/**, /api/** | 인증 필요 |
 | 나머지 경로 | 인증 없이 허용 |
 
@@ -49,6 +51,17 @@ API 경로 안에 공개 기능을 추가할 때는 포괄적인 /api/** 규칙 
 
 /admin/**의 현재 규칙은 authenticated이며 로그인 여부를 확인한다.
 JWT 요청의 Authentication authorities는 빈 목록이므로 관리자 역할을 구분하는 규칙은 아니다.
+
+## 사용자 역할과 상품 등급
+
+User.role은 USER·ADMIN의 관리 권한이고 User.tier는 FREE·PRO의 상품 등급이다.
+두 필드는 각각 UserRole·UserTier enum이며 @Enumerated(EnumType.STRING)과 @Column으로 매핑한다.
+@JdbcTypeCode는 사용하지 않으며 실제 VARCHAR(20) 컬럼은 V3 마이그레이션에서 생성한다.
+자체·Google 회원가입은 서버의 User 기본값 USER·FREE를 사용한다. 가입 DTO는 role·tier를 받지 않으며
+추가 JSON 필드로 ADMIN·PRO를 보내도 이 값으로 가입하지 않는다.
+V3__user_role_and_tier.sql은 기존 회원을 포함해 USER·FREE 기본값의 NOT NULL 컬럼을 추가한다.
+로그인할 때 기존 role·tier를 기본값으로 덮어쓰지 않는다.
+현재 이 필드 추가는 Spring Security authorities 매핑이나 관리자·상품 접근 제한을 도입한 것이 아니다.
 
 ## 비밀번호 인증 구성
 
@@ -77,9 +90,9 @@ BcryptPasswordEncoder는 기존처럼 UTF-8 바이트의 앞 72바이트를 BCry
 5. ProviderManager는 DaoAuthenticationProvider에 인증을 위임한다.
 6. DaoAuthenticationProvider는 CustomUserDetailsService를 통해 UserRepository에서 활성 사용자를 조회하고 PasswordEncoder.matches로 비밀번호를 비교한다.
 7. 인증에 성공하면 CustomUserDetails를 principal로 담은 Authentication이 반환된다. ProviderManager는 반환 전에 credentials와 principal의 비밀번호 해시를 지운다.
-8. AuthService는 인증 결과의 user.id·user.email을 JwtTokenProvider.issueAccessToken(id, email)에 직접 전달한다. 응답 사용자 이름에는 user.name을 사용하며 사용자 정보를 다시 DB에서 조회하지 않는다.
+8. AuthService는 인증 결과의 user.id·user.email·user.name을 공통 AuthSessionService에 전달한다. 이 서비스가 JwtTokenProvider와 RefreshTokenService를 사용한다. 사용자 정보를 다시 DB에서 조회하지 않는다.
 9. JwtTokenProvider는 HS256 헤더와 사용자 ID sub, email, iat, exp 클레임을 만들고 비밀키로 서명한다.
-10. AuthService는 JWT와 UserInfoDto, RefreshTokenService가 발급한 난수를 내부 AuthSession에 담는다. 새 JWT의 기본 만료 기간은 15분이며 설정으로 변경할 수 있다.
+10. AuthSessionService는 JWT와 UserInfoDto, RefreshTokenService가 발급한 난수를 내부 AuthSession에 담는다. 새 JWT의 기본 만료 기간은 15분이며 설정으로 변경할 수 있다.
 11. AuthController는 Refresh Token을 HttpOnly 쿠키에 넣고 LoginResponseDto에는 accessToken·user만 담아 ApiResponse로 반환한다. code는 기본값 200, message는 기본값 SUCCESS를 사용한다.
 
 이메일이 없거나 비밀번호가 일치하지 않으면 DaoAuthenticationProvider의 BadCredentialsException을
@@ -169,7 +182,7 @@ timestamp는 LocalDateTime.now()로 생성하며 data는 기본 null이다.
 
 ## Redis Refresh Token 발급·재발급·취소
 
-- RefreshTokenService.issue는 SecureRandom 32바이트를 Base64URL 무패딩 43자 문자열로 만든다. 인증이 성공한 로그인과 저장된 새 사용자에 대해서만 AuthService가 호출한다.
+- RefreshTokenService.issue는 SecureRandom 32바이트를 Base64URL 무패딩 43자 문자열로 만든다. 인증이 성공한 자체·Google 로그인과 저장된 새 사용자에 대해서만 공통 AuthSessionService가 호출한다.
 - 요청 쿠키의 현재 토큰은 currentRefreshToken, 새로 생성한 토큰은 newRefreshToken으로 구분한다. 새 토큰의 Redis 저장 성공 뒤 현재 토큰을 취소한다.
 - 난수 생성과 Redis 저장은 한 번만 시도한다. 키가 이미 있으면 RefreshTokenIssueFailed로 500 ApiResponse를 반환하고 현재 토큰을 유지한다. 키 충돌은 전역 핸들러에 기록하며 Redis 접근 장애의 503과 구분한다.
 - RefreshTokenRepository는 원문을 SHA-256으로 해시한 소문자 hex를 `refreshToken:<hash>` 키에 사용하고 사용자 ID 문자열을 값으로 저장한다. StringRedisTemplate.setIfAbsent로 TTL과 함께 저장해 기존 키를 덮어쓰지 않는다. Redis에는 원문을 저장하지 않는다.
@@ -184,7 +197,10 @@ AuthProperties는 ACCESS_TOKEN_TTL(15m), REFRESH_TOKEN_TTL(14d), REFRESH_COOKIE_
 
 ## 쿠키 요청 방어와 프론트 재시도
 
-CookieAuthenticationFilter는 공개 POST 네 경로에서 X-Requested-With: XMLHttpRequest를 요구한다. 누락되면 SecurityExceptionHandler를 통해 전역 핸들러의 403 ApiResponse를 반환한다. HTML form이 추가할 수 없는 전용 헤더와 정확한 CORS Origin 허용 목록을 함께 사용한다. 헤더 자체를 사용자 인증 정보로 사용하지 않는다. SecurityConfig는 이 필터와 JWT 필터를 Security 체인에만 한 번 등록한다.
+CookieAuthenticationFilter는 기존 공개 POST 네 경로와 Google 결과·로그인·가입·취소·연결 시작·확정 POST에서 X-Requested-With: XMLHttpRequest를 요구한다. 연결 시작·확정은 추가로 JWT 인증이 필요하다. 누락되면 SecurityExceptionHandler를 통해 전역 핸들러의 403 ApiResponse를 반환한다. HTML form이 추가할 수 없는 전용 헤더와 정확한 CORS Origin 허용 목록을 함께 사용한다. 헤더 자체를 사용자 인증 정보로 사용하지 않는다. SecurityConfig는 이 필터와 JWT 필터를 JWT Security 체인에만 한 번 등록한다.
+
+Google 시작·콜백은 앞선 별도 OAuth2 Security 체인이 처리한다. HTTP 임시 세션은 API JWT 인증을 대신하지 않는다.
+구현·설정·동의 API의 상세 계약은 [Google 인증 및 계정 연결](google-authentication.md)을 따른다.
 
 전역 AuthenticationException 핸들러는 JWT 누락·실패의 401에 WWW-Authenticate: Bearer를 추가한다. 만료·무효 토큰에는 error="invalid_token"도 포함한다. 현재 비밀번호 불일치와 로그인 실패 같은 업무 예외 401에는 이 헤더를 넣지 않는다. CORS는 WWW-Authenticate를 브라우저에 노출한다.
 

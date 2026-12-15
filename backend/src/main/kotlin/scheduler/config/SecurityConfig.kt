@@ -1,7 +1,9 @@
 package scheduler.config
 
+import java.time.Clock
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.core.annotation.Order
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpMethod
@@ -24,8 +26,11 @@ import scheduler.support.BcryptPasswordEncoder
 import scheduler.support.JwtTokenProvider
 
 @Configuration
-@EnableConfigurationProperties(AuthProperties::class)
+@EnableConfigurationProperties(AuthProperties::class, GoogleOAuthProperties::class)
 class SecurityConfig {
+    @Bean
+    fun authenticationClock(): Clock = Clock.systemUTC()
+
     @Bean
     fun passwordEncoder(): PasswordEncoder {
         return BcryptPasswordEncoder()
@@ -43,6 +48,7 @@ class SecurityConfig {
     }
 
     @Bean
+    @Order(2)
     fun securityFilterChain(
         http: HttpSecurity,
         jwtTokenProvider: JwtTokenProvider,
@@ -51,7 +57,9 @@ class SecurityConfig {
         authProperties: AuthProperties,
     ): SecurityFilterChain {
         // public Paths에 열어둘 페이지 기록.
-        val publicPaths = arrayOf("/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout")
+        val publicPaths = arrayOf("/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout",
+            "/api/auth/google/result", "/api/auth/google/login", "/api/auth/google/signup", "/api/auth/google/cancel")
+        val cookiePaths = publicPaths.toSet() + setOf("/api/auth/google/link/start", "/api/auth/google/link")
         val cors = CorsConfiguration().apply {
             allowedOrigins = authProperties.allowedOrigins
             allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -64,7 +72,7 @@ class SecurityConfig {
         }
 
         val jwtAuthenticationFilter = JwtAuthenticationFilter(jwtTokenProvider, userRepository, publicPaths.toSet())
-        val cookieAuthenticationFilter = CookieAuthenticationFilter(publicPaths.toSet(), securityExceptionHandler)
+        val cookieAuthenticationFilter = CookieAuthenticationFilter(cookiePaths, securityExceptionHandler)
 
         // 닫아둔 일부 페이지에서 허용할 페이지,
         // 그 외 모든 페이지는 열어둘 것.
@@ -73,6 +81,7 @@ class SecurityConfig {
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests {
                 it.requestMatchers(HttpMethod.POST, *publicPaths).permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/auth/google/options").permitAll()
                     .requestMatchers("/admin/**", "/api/**").authenticated()
                     .anyRequest().permitAll()
             }

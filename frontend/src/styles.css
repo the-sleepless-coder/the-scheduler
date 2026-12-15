@@ -2780,3 +2780,7 @@ button {
   font-size: 14px;
   margin-top: 10px;
 }
+/* Google login and explicit account-link consent */
+.google-login { margin-top: 12px; width: 100%; }
+.login-card .google-consent { display: flex; align-items: flex-start; gap: 8px; line-height: 1.5; }
+.login-card .google-consent input { width: auto; flex: 0 0 auto; margin-top: 4px; }

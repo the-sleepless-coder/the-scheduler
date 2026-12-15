@@ -1,0 +1,3 @@
+ALTER TABLE users
+    ADD COLUMN role varchar(20) NOT NULL DEFAULT 'USER',
+    ADD COLUMN tier varchar(20) NOT NULL DEFAULT 'FREE';

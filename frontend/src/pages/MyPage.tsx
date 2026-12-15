@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { api, Task, UserInfo } from '../api';
+import { api, googleAuthorizationUrl, GoogleConnection, Task, UserInfo } from '../api';
 import { addDays, fmt, mondayOf, weekLabel } from '../dates';
 import {
   DEFAULT_PAGES,
@@ -207,10 +207,50 @@ export default function MyPage({ user, onBack, onLogout }: Props) {
         </section>
 
         {/* ---------- 비밀번호 변경 ---------- */}
-        <PasswordSection />
+        <AccountSection />
       </main>
     </div>
   );
+}
+
+function AccountSection() {
+  const [connection, setConnection] = useState<GoogleConnection | null>(null);
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    api.googleConnection().then(setConnection).catch((e) => setError(e instanceof Error ? e.message : '계정 정보를 불러오지 못했습니다.'));
+  }, []);
+
+  const start = async (event: FormEvent) => {
+    event.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const { authorizationPath } = await api.googleStartLink(password);
+      setPassword('');
+      window.location.assign(googleAuthorizationUrl(authorizationPath));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Google 연결을 시작하지 못했습니다.');
+      setLoading(false);
+    }
+  };
+
+  return <>
+    {connection?.hasPassword && <PasswordSection />}
+    {connection && !connection.hasPassword && <section className="pane"><h2>로그인 수단</h2><p>Google 로그인으로 가입한 계정입니다.</p></section>}
+    {connection?.enabled && <section className="pane">
+      <h2>Google 계정 연결</h2>
+      {connection.connected ? <p>Google 계정이 연결되어 있습니다.</p> : <form className="pw-form" onSubmit={start}>
+        <p>현재 계정의 비밀번호를 확인한 뒤 연결할 Google 계정을 선택해주세요.</p>
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+          autoComplete="current-password" placeholder="현재 비밀번호" required />
+        <button type="submit" className="submit" disabled={loading}>{loading ? '처리 중…' : 'Google 계정 선택하기'}</button>
+      </form>}
+    </section>}
+    {error && <p className="error" role="alert">{error}</p>}
+  </>;
 }
 
 function PasswordSection() {

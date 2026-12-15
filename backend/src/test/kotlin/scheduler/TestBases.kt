@@ -27,7 +27,7 @@ abstract class IntegrationTest : BehaviorSpec() {
     protected lateinit var applicationContext: ConfigurableApplicationContext
     protected lateinit var jdbc: JdbcTemplate
     protected lateinit var redis: StringRedisTemplate
-    private val tables = listOf("tasks", "recurring_items", "week_items", "period_items", "memo_items",
+    private val tables = listOf("user_social_accounts", "tasks", "recurring_items", "week_items", "period_items", "memo_items",
         "memo_item_logs", "month_memos", "mind_topics", "hidden_folders", "users")
 
     init {
@@ -55,6 +55,9 @@ abstract class IntegrationTest : BehaviorSpec() {
                 "--scheduler.auth.cookie-secure=true",
                 "--scheduler.auth.access-token-ttl=15m",
                 "--scheduler.auth.refresh-token-ttl=14d",
+                "--scheduler.google.enabled=true",
+                "--scheduler.google.client-id=test-google-client",
+                "--scheduler.google.client-secret=test-google-secret",
             )
             jdbc = applicationContext.getBean(JdbcTemplate::class.java)
             redis = applicationContext.getBean(StringRedisTemplate::class.java)
@@ -111,6 +114,7 @@ abstract class E2ETest : IntegrationTest() {
         cookies: List<Cookie> = emptyList(), cookieHeader: Boolean = true, origin: String? = null,
     ): MockHttpServletResponse {
         val request = request(HttpMethod.valueOf(method), "/api$path")
+            .servletPath("/api${path.substringBefore('?')}")
         token?.let { request.header("Authorization", "Bearer $it") }
         body?.let { request.contentType("application/json").content(it) }
         if (cookieHeader) request.header("X-Requested-With", "XMLHttpRequest")

@@ -1,5 +1,5 @@
-import { FormEvent, useState } from 'react';
-import { api, setSession, UserInfo } from '../api';
+import { FormEvent, useEffect, useState } from 'react';
+import { api, googleAuthorizationUrl, setSession, UserInfo } from '../api';
 import Logo from '../Logo';
 
 interface Props {
@@ -13,6 +13,11 @@ export default function LoginPage({ onLogin }: Props) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+
+  useEffect(() => {
+    api.googleOptions().then(({ enabled }) => setGoogleEnabled(enabled)).catch(() => setGoogleEnabled(false));
+  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -100,6 +105,12 @@ export default function LoginPage({ onLogin }: Props) {
         <button type="submit" className="submit" disabled={loading}>
           {loading ? '처리 중…' : mode === 'login' ? '로그인' : '가입하고 시작하기'}
         </button>
+        {googleEnabled && (
+          <button type="button" className="ghost google-login" disabled={loading}
+            onClick={() => window.location.assign(googleAuthorizationUrl())}>
+            Google로 계속하기
+          </button>
+        )}
       </form>
     </div>
   );

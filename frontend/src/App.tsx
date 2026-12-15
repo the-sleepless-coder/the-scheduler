@@ -6,10 +6,14 @@ import DailyPage from './pages/DailyPage';
 import LoginPage from './pages/LoginPage';
 import MainPage from './pages/MainPage';
 import MyPage from './pages/MyPage';
+import GoogleCompletePage from './pages/GoogleCompletePage';
 
 type View = 'main' | 'daily' | 'my';
 
 export default function App() {
+  const [googlePage, setGooglePage] = useState<'complete' | 'failure' | null>(() =>
+    window.location.pathname === '/oauth2/complete' ? 'complete' :
+      window.location.pathname === '/oauth2/failure' ? 'failure' : null);
   const [user, setUser] = useState<UserInfo | null>(() =>
     getToken() ? getUser() : null,
   );
@@ -39,6 +43,15 @@ export default function App() {
       window.alert(error instanceof Error ? error.message : '로그아웃에 실패했습니다.');
     }
   };
+
+  if (googlePage) {
+    return <GoogleCompletePage failed={googlePage === 'failure'} onDone={(linked) => {
+      window.history.replaceState(null, '', '/');
+      setGooglePage(null);
+      setUser(getToken() ? getUser() : null);
+      if (linked) setView('my');
+    }} />;
+  }
 
   if (!user) {
     return <LoginPage onLogin={setUser} />;

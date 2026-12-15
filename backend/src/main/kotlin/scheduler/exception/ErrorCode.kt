@@ -18,4 +18,9 @@ enum class ErrorCode(
     INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버 내부 오류가 발생했습니다."),
     REFRESH_TOKEN_ISSUE_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "Refresh Token 발급에 실패했습니다."),
     AUTH_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "인증 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."),
+    GOOGLE_LOGIN_DISABLED(HttpStatus.SERVICE_UNAVAILABLE, "Google 로그인이 설정되지 않았습니다."),
+    INVALID_GOOGLE_FLOW(HttpStatus.UNAUTHORIZED, "Google 인증 절차가 만료되었거나 유효하지 않습니다. 다시 시작해주세요."),
+    GOOGLE_SIGNUP_REQUIRED(HttpStatus.CONFLICT, "Google 계정으로 가입 동의를 완료해주세요."),
+    GOOGLE_LINK_REQUIRED(HttpStatus.CONFLICT, "기존 계정으로 로그인한 뒤 Google 계정을 연결해주세요."),
+    SOCIAL_ACCOUNT_CONFLICT(HttpStatus.CONFLICT, "이미 연결되었거나 사용할 수 없는 소셜 계정입니다."),
 }
